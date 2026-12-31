@@ -1,64 +1,61 @@
-from datetime import datetime, timedelta
-from database import initialize_database, save_alert
-print("=== SentinelLite Security Monitor ===")
-failed_count = 0
-failed_attempts = {}
-threshold = 5
-time_window = timedelta(minutes=5)
-initialize_database()
-with open("auth_logs.txt", "r") as file:
-    logs = file.readlines()
+"""SentinelLite: find login attacks in a log and save them as alerts."""
+import argparse
+import os
+import sys
+import time
+from datetime import timedelta
 
-def calculate_severity(attempts):
-    if attempts >= 20:
-        return "Critical"
-    elif attempts >= 10:
-        return "High"
-    elif attempts >= 5:
-        return "Medium"
-    else:
-        return "Low"
-    
-for log in logs:
-    if "FAILED" in log:
-        parts = log.split()
-        ip=parts[3]
-        print(ip)
-        failed_count += 1
-        timestamp_text = parts[0] + " " + parts[1]
-        timestamp = datetime.strptime(
-        timestamp_text, "%Y-%m-%d %H:%M:%S"
-        )
-        if ip not in failed_attempts:
-            failed_attempts[ip] = []
-
-        failed_attempts[ip].append(timestamp)
-        
-print(f"\nTotal failed login attempts: {failed_count}")
+from database import initialize_database, save_attack
+from detector import MITRE, THRESHOLD, detect
+from log_parser import read_log
 
 
-for ip, timestamps in failed_attempts.items():
-    timestamps.sort()
-
-    for i in range(len(timestamps) - threshold + 1):
-        start_time = timestamps[i]
-        end_time = timestamps[i + threshold - 1]
-
-        difference = end_time - start_time
-
-        if difference <= time_window: 
-            attempt_count = 0
-
-            for timestamp in timestamps:
-                if start_time <= timestamp <= start_time + time_window:
-                    attempt_count += 1
-
-            if attempt_count >= threshold:
-                severity = calculate_severity(attempt_count)
-                print(f"ALERT: {ip} has {attempt_count} failed login attempts within 5 minutes!")
-                print(f"Severity: {severity}")
-
-                save_alert(ip, attempt_count, severity, start_time.isoformat())
-                break
+def scan(path, threshold, window):
+    """Check the whole log once and print what is new."""
+    events, skipped = read_log(path)
+    attacks = detect(events, threshold, window)
+    failed = sum(not event.success for event in events)
+    print(f"{len(events)} login events, {failed} failed, {skipped} other lines skipped, "
+          f"{len(attacks)} attacks")
+    for attack in attacks:
+        result = save_attack(attack)
+        if result == "unchanged":
+            continue
+        print(f"[{result.upper()}] {attack.severity}: {attack.kind} from {attack.ip}, "
+              f"{attack.attempts} failed attempts since {attack.start} ({MITRE[attack.kind]})")
+        if attack.breach:
+            print(f"    BREAK-IN: a login from this address worked at {attack.breach}")
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("log", nargs="?", default="auth_logs.txt")
+    parser.add_argument("--threshold", type=int, default=THRESHOLD,
+                        help="failures that count as an attack")
+    parser.add_argument("--window", type=float, default=5, help="time window in minutes")
+    parser.add_argument("--watch", action="store_true", help="keep running and check for changes")
+    args = parser.parse_args(argv)
+    if args.threshold < 2 or not 0 < args.window <= 1440:
+        parser.error("threshold must be at least 2, and window between 0 and 1440 minutes")
+
+    print("=== SentinelLite Security Monitor ===")
+    try:
+        initialize_database()
+        seen = None
+        while True:
+            info = os.stat(args.log)
+            if (info.st_mtime_ns, info.st_size) != seen:
+                seen = (info.st_mtime_ns, info.st_size)
+                scan(args.log, args.threshold, timedelta(minutes=args.window))
+            if not args.watch:
+                return 0
+            time.sleep(2)
+    except OSError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
