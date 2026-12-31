@@ -4,6 +4,8 @@ A small security operations tool. It reads login logs, finds attacks, saves them
 
 I started it as a simple failed login counter. That first version is in the early commits.
 
+![SentinelLite dashboard showing five alerts, one of them a possible break-in](sentinellite-dashboard.png)
+
 ## What it detects
 
 | Detection | How | MITRE ATT&CK |
