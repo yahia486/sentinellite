@@ -1,165 +1,93 @@
-import streamlit as st
-from database import get_alerts, get_alert_by_id, update_alert_status
+"""SentinelLite dashboard. Run with: streamlit run dashboard.py"""
 import pandas as pd
-st.set_page_config(
-    page_title="SentinelLite SOC",
-    page_icon="🛡️",
-    layout="wide"
-)
+import streamlit as st
 
+from database import (TRANSITIONS, change_status, get_alert_by_id, get_alerts, get_history,
+                      initialize_database)
+from detector import MITRE
+
+COLUMNS = {
+    "id": "Alert ID", "ip_address": "IP Address", "attack_type": "Attack Type",
+    "failed_attempts": "Failed Attempts", "severity": "Severity", "status": "Status",
+    "attack_time": "Started", "last_seen": "Last Seen", "breach_time": "Break-in",
+}
+SEVERITIES = ["Critical", "High", "Medium"]
+BUTTONS = {"Investigating": "Investigate", "Closed": "Close", "Open": "Reopen"}
+
+st.set_page_config(page_title="SentinelLite SOC", page_icon="🛡️", layout="wide")
 st.title("🛡️ SentinelLite")
 st.subheader("Security Operations Center Dashboard")
 
-st.write("Welcome to SentinelLite Security Monitoring System!")
+initialize_database()
+alerts = pd.DataFrame([dict(alert) for alert in get_alerts()], columns=list(COLUMNS))
+
+# A message saved before the page reloads would otherwise never be seen.
+if message := st.session_state.pop("message", None):
+    st.success(message)
+if alerts.empty:
+    st.info("No security alerts found. Run main.py to scan a log.")
+    st.stop()
+
+breaches = int(alerts["breach_time"].notna().sum())
+if breaches:
+    st.error(f"{breaches} attack(s) were followed by a successful login. Check these first.")
+
+metrics = [("Total Alerts", len(alerts)), ("🚨 Break-ins", breaches)]
+metrics += [(f"{icon} {name}", int((alerts["severity"] == name).sum()))
+            for icon, name in zip("🔴🟠🟡", SEVERITIES)]
+for column, (label, value) in zip(st.columns(len(metrics)), metrics):
+    column.metric(label, value)
 
 st.header("Security Alerts")
+left, right = st.columns(2)
+severity = left.multiselect("Severity", SEVERITIES, key="severity")
+status = right.multiselect("Status", list(TRANSITIONS), key="status")
+shown = alerts
+if severity:
+    shown = shown[shown["severity"].isin(severity)]
+if status:
+    shown = shown[shown["status"].isin(status)]
+st.dataframe(shown.rename(columns=COLUMNS), hide_index=True, width="stretch")
 
-alerts = get_alerts()
-total_alerts = len(alerts)
-if alerts:
-    df = pd.DataFrame(
-        alerts,
-        columns=[
-            "Alert ID",
-            "IP Address",
-            "Failed Attempts",
-            "Severity",
-            "Status",
-            "Attack Time"
-        ]
-    )
-
-    st.dataframe(
-        df,
-        use_container_width=True
-    )
-else:
-    st.info("No security alerts found.")
-
-critical_alerts = sum(1 for alert in alerts if alert[3] == "Critical")
-high_alerts = sum(1 for alert in alerts if alert[3] == "High")
-medium_alerts = sum(1 for alert in alerts if alert[3] == "Medium")
-
-open_alerts = sum(1 for alert in alerts if alert[4] == "Open")
-investigating_alerts = sum(1 for alert in alerts if alert[4] == "Investigating")
-closed_alerts = sum(1 for alert in alerts if alert[4] == "Closed")
-
-st.header("Security Overview")
-
-col1, col2, col3, col4 = st.columns(4)
-
-with col1:
-    st.metric("Total Alerts", total_alerts)
-
-with col2:
-    st.metric("🔴 Critical", critical_alerts)
-
-with col3:
-    st.metric("🟠 High", high_alerts)
-
-with col4:
-    st.metric("🟡 Medium", medium_alerts)
-
-
-severity_data = {
-    "Critical": critical_alerts,
-    "High": high_alerts,
-    "Medium": medium_alerts
-}
-severity_df = pd.DataFrame(
-    list(severity_data.items()),
-    columns=["Severity", "Count"]
-)
-
-status_data = {
-    "Open": open_alerts,
-    "Investigating": investigating_alerts,
-    "Closed": closed_alerts
-}
-
-status_df = pd.DataFrame(
-    list(status_data.items()),
-    columns=["Status", "Count"]
-)
-chart_col1, chart_col2 = st.columns(2, gap="medium")
-
-# LEFT CHART
-with chart_col1:
-    st.header("Alerts by Severity")
-
-    st.bar_chart(
-        severity_df,
-        x="Severity",
-        y="Count",
-        height=350
-    )
-
-# RIGHT CHART
-with chart_col2:
-    st.header("Alert Status Overview")
-
-    st.bar_chart(
-        status_df,
-        x="Status",
-        y="Count",
-        height=350
-    )
-
-
-
+left, right = st.columns(2, gap="medium")
+left.subheader("Failed Attempts by Address")
+left.bar_chart(alerts.groupby("ip_address")["failed_attempts"].sum())
+right.subheader("Alert Status")
+right.bar_chart(alerts["status"].value_counts().reindex(list(TRANSITIONS), fill_value=0))
 
 st.header("Alert Management")
+if shown.empty:
+    st.info("No alerts match the filters.")
+    st.stop()
 
-if alerts:
-    alert_ids = [alert[0] for alert in alerts]
+alert_id = int(st.selectbox("Select an Alert ID", shown["id"].tolist()))
+alert = get_alert_by_id(alert_id)
+if alert["breach_time"]:
+    st.error(f"A login from this address worked at {alert['breach_time']}. "
+             "Reset the account and review what it did.")
 
-    selected_id = st.selectbox(
-        "Select an Alert ID",
-        alert_ids
-    )
+# Usernames come from the attacker. st.text shows them as plain text, not as Markdown.
+left, right = st.columns(2)
+left.text(f"IP address: {alert['ip_address']}\n"
+          f"Attack type: {alert['attack_type'] or 'Unknown'}\n"
+          f"MITRE ATT&CK: {MITRE.get(alert['attack_type'], 'Unknown')}\n"
+          f"Accounts tried: {alert['accounts'] or 'Not in the log'}")
+right.text(f"Failed attempts: {alert['failed_attempts']}\n"
+           f"Severity: {alert['severity']}\n"
+           f"Status: {alert['status']}\n"
+           f"Started: {alert['attack_time'] or 'Unknown'}")
 
-    selected_alert = get_alert_by_id(selected_id)
+note = st.text_input("Note (optional)", key=f"note_{alert_id}", max_chars=500)
+for column, (new_status, label) in zip(st.columns(len(BUTTONS)), BUTTONS.items()):
+    allowed = new_status in TRANSITIONS[alert["status"]]
+    if column.button(label, key=label, disabled=not allowed, width="stretch"):
+        try:
+            change_status(alert_id, new_status, note)
+            st.session_state["message"] = f"Alert {alert_id} is now {new_status}."
+        except ValueError as error:  # someone else changed it first
+            st.session_state["message"] = str(error)
+        st.rerun()
 
-    st.subheader("📋 Alert Details")
-
-    if selected_alert:
-        st.info(f"🌐 IP Address: {selected_alert[1]}")
-        st.write(f"**Failed Attempts:** {selected_alert[2]}")
-        st.write(f"**Severity:** {selected_alert[3]}")
-        st.write(f"**Status:** {selected_alert[4]}")
-        st.write(f"**Attack Time:** {selected_alert[5] or 'Unknown'}")
-
-    col1, col2, col3 = st.columns(3, gap="large")
-
-    with col1:
-        investigate_button = st.button("Investigate", use_container_width=True, type="primary", key="investigate_button")
-        if investigate_button:
-            if selected_alert[4] == "Open":
-                update_alert_status(selected_id, "Investigating")
-                st.success("Alert is now under investigation!")
-                st.rerun()
-
-            else:
-                st.warning("Only open alerts can be investigated.")
-
-    with col2:
-        close_button = st.button("Close", use_container_width=True, type="primary", key="close_button")
-        if close_button:
-            if selected_alert[4] != "Closed":
-                update_alert_status(selected_id, "Closed")
-                st.rerun()
-
-            else:
-                st.warning("This alert is already closed.")
-
-    with col3:
-        reopen_button = st.button("Reopen", use_container_width=True, type="primary", key="reopen_button")
-        if reopen_button:
-            if selected_alert[4] == "Closed":
-                update_alert_status(selected_id, "Open")
-                st.rerun()
-
-            else:
-                st.warning("Only closed alerts can be reopened.")
-else:
-    st.info("No alerts available to manage.")
+st.subheader("History")
+st.dataframe(pd.DataFrame([dict(entry) for entry in get_history(alert_id)],
+                          columns=["time", "action", "note"]), hide_index=True, width="stretch")
