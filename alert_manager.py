@@ -1,104 +1,86 @@
-from database import get_alerts, update_alert_status, get_alert_by_id
+"""Manage alerts from the terminal."""
+from database import (change_status, get_alert_by_id, get_alerts, get_history,
+                      initialize_database)
+
+ACTIONS = {"3": "Investigating", "4": "Closed", "5": "Open"}
+
+
 def show_menu():
     print("\n=== SentinelLite Alert Management ===")
     print("1. View all alerts")
-    print("2. Investigate an alert")
-    print("3. Close an alert")
-    print("4. Reopen an alert")
-    print("5. Exit")
+    print("2. View one alert and its history")
+    print("3. Investigate an alert")
+    print("4. Close an alert")
+    print("5. Reopen an alert")
+    print("6. Exit")
+    return input("\nSelect an option: ").strip()
 
-    choice = input("\nSelect an option: ")
 
-    return choice
+def clean(text):
+    """Usernames come from the attacker, so remove terminal control characters."""
+    return "".join(char if char.isprintable() else "?" for char in text or "")
+
+
+def ask_for_id():
+    try:
+        return int(input("Enter Alert ID: "))
+    except ValueError:
+        print("Invalid Alert ID.")
+        return None
+
 
 def view_alerts():
     alerts = get_alerts()
-
-    print("\n=== Stored Security Alerts ===")
-
     if not alerts:
         print("No security alerts found.")
-        return
-
     for alert in alerts:
-        print(f"ID: {alert[0]} | IP: {alert[1]} | Severity: {alert[3]} | Status: {alert[4]}")
+        breach = " | BREAK-IN" if alert["breach_time"] else ""
+        print(f"ID: {alert['id']} | IP: {alert['ip_address']} | "
+              f"Attempts: {alert['failed_attempts']} | Severity: {alert['severity']} | "
+              f"Status: {alert['status']}{breach}")
 
-def investigate_alert():
-    try:
-        alert_id = int(input("Enter Alert ID: "))
-    except ValueError:
-        print("Invalid Alert ID.")
+
+def view_alert():
+    alert_id = ask_for_id()
+    if alert_id is None:
         return
-    
     alert = get_alert_by_id(alert_id)
-    if not alert:
+    if alert is None:
         print("Alert not found.")
         return
-    elif alert[4] == "Investigating":
-        print("This alert is already under investigation.")
-        return
-    elif alert[4] == "Closed":
-        print("This alert has already been closed.")
-        return
-    
-    update_alert_status(alert_id, "Investigating")
-    
-    print(f"Alert {alert_id} is now under investigation.")
+    for name in alert.keys():
+        print(f"{name}: {clean(str(alert[name] or '-'))}")
+    for entry in get_history(alert_id):
+        print(f"  {entry['time']}  {entry['action']}  {clean(entry['note'])}")
 
-def close_alert():
+
+def update_alert(new_status):
+    alert_id = ask_for_id()
+    if alert_id is None:
+        return
     try:
-        alert_id = int(input("Enter Alert ID: "))
-    except ValueError:
-        print("Invalid Alert ID.")
-        return
-    
-    alert = get_alert_by_id(alert_id)
-    if not alert:
-        print("Alert not found.")
-        return
-    elif alert[4] == "Closed":
-        print("This alert has already been closed.")
-        return
-    update_alert_status(alert_id, "Closed")
-
-    print(f"Alert {alert_id} is now closed.")
-
-def reopen_alert():
-    try:
-        alert_id = int(input("Enter Alert ID: "))
-
-    except ValueError:
-        print("Invalid Alert ID.")
-        return
-
-    alert = get_alert_by_id(alert_id)
-
-    if not alert:
-        print("Alert not found.")
-        return
-    elif alert[4] == "Open":
-        print("This alert is already open.")
-        return
-    elif alert[4] == "Investigating":
-        print("This alert is currently under investigation and cannot be reopened.")
-        return
-    elif alert[4] == "Closed":
-        update_alert_status(alert_id, "Open")
-        print(f"Alert {alert_id} has been reopened.")
+        change_status(alert_id, new_status, input("Note (optional): "))
+        print(f"Alert {alert_id} is now {new_status}.")
+    except ValueError as error:
+        print(error)
 
 
-while True:
-    selection = show_menu()
-    if selection == "1":
-        view_alerts()
-    elif selection == "2":
-        investigate_alert()
-    elif selection == "3":
-        close_alert()
-    elif selection == "4":
-        reopen_alert()
-    elif selection == "5":
-        print("Exiting Alert Management.")
-        break
-    else:
-        print("Invalid option. Please choose 1, 2, 3, 4, or 5.")
+def main():
+    initialize_database()
+    while True:
+        choice = show_menu()
+        if choice == "1":
+            view_alerts()
+        elif choice == "2":
+            view_alert()
+        elif choice in ACTIONS:
+            update_alert(ACTIONS[choice])
+        elif choice == "6":
+            print("Exiting Alert Management.")
+            return
+        else:
+            print("Invalid option. Please choose a number from 1 to 6.")
+
+
+if __name__ == "__main__":
+    main()
